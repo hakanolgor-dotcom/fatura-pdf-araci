@@ -6,8 +6,8 @@ import sys
 import time
 import urllib.request
 
-# Her yeni yayında SADECE bu numarayı artır (GitHub'daki etiketle aynı olmalı: v1.0.9)
-APP_VERSION = "1.0.9"
+# Her yeni yayında SADECE bu numarayı artır (GitHub'daki etiketle aynı olmalı: v1.0.10)
+APP_VERSION = "1.0.10"
 GITHUB_REPO = "hakanolgor-dotcom/fatura-pdf-araci"
 ASSET_NAME = "FaturaPDFAraci.exe"
 

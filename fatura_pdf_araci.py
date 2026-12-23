@@ -277,8 +277,8 @@ class App:
     def __init__(self, root):
         self.root = root
         self.root.title(f"Fatura PDF Aracı — v{APP_VERSION}")
-        self.root.geometry("760x480")
-        self.root.minsize(700, 460)
+        self.root.geometry("760x560")
+        self.root.minsize(700, 540)
         self.running = False
 
         self._setup_styles()
@@ -299,67 +299,56 @@ class App:
         self.status_var = tk.StringVar(value="Hazır")
         self.pct_var = tk.StringVar(value="%0")
 
+        self.last_output_dir = None
+
+        header = tk.Frame(root, bg="#1F2A44", padx=22, pady=16)
+        header.pack(fill="x")
+        tk.Label(header, text="Fatura PDF Aracı", bg="#1F2A44", fg="#FFFFFF",
+                 font=("Segoe UI Semibold", 18)).grid(row=0, column=0, sticky="w")
+        tk.Label(header, text="İade e-arşiv faturalarından 3 nüshalı gider pusulası hazırlar.",
+                 bg="#1F2A44", fg="#C7D0E4", font=("Segoe UI", 10)).grid(row=1, column=0, sticky="w")
+        tk.Label(header, text=f"v{APP_VERSION}", bg="#33436B", fg="#FFFFFF", padx=10, pady=3,
+                 font=("Segoe UI", 9, "bold")).grid(row=0, column=1, sticky="e")
+        header.columnconfigure(0, weight=1)
+
         container = ttk.Frame(root, padding=18, style="Bg.TFrame")
         container.pack(fill="both", expand=True)
 
-        header = ttk.Frame(container, style="Bg.TFrame")
-        header.pack(fill="x", pady=(0, 12))
-        ttk.Label(header, text="Fatura PDF Aracı", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(
-            header,
-            text="İade e-arşiv faturalarını eşleştirip 3 nüshalı PDF çıktısı üretir.",
-            style="Subtitle.TLabel",
-        ).pack(anchor="w", pady=(2, 0))
-
-
-        card = ttk.Frame(container, padding=14, style="Card.TFrame")
+        card = ttk.Frame(container, padding=16, style="Card.TFrame")
         card.pack(fill="x")
         card.columnconfigure(1, weight=1)
 
-        self._add_row(card, 0, "E-Dönüşüm Fatura Excel", self.fatura_var, self.pick_fatura)
-        self._add_row(card, 1, "Sipariş Kayıtları Excel", self.siparis_var, self.pick_siparis)
-        self._add_row(card, 2, "Çıktı Klasörü", self.out_var, self.pick_out)
+        self.marks = []
+        self._add_row(card, 0, "Fatura Excel'i (e-dönüşüm)", self.fatura_var, self.pick_fatura)
+        self._add_row(card, 1, "Sipariş kayıtları Excel'i", self.siparis_var, self.pick_siparis)
+        self._add_row(card, 2, "Çıktı klasörü", self.out_var, self.pick_out)
 
-        progress_card = ttk.Frame(container, padding=(14, 12), style="Card.TFrame")
-        progress_card.pack(fill="x", pady=(12, 0))
-        progress_card.columnconfigure(0, weight=1)
+        self.run_btn = tk.Button(
+            container, text="PDF Oluştur", command=self.run,
+            bg="#2F6FED", fg="#FFFFFF", activebackground="#2459C7",
+            activeforeground="#FFFFFF", disabledforeground="#FFFFFF",
+            relief="flat", bd=0, pady=11, font=("Segoe UI", 12, "bold"),
+        )
+        self.run_btn.pack(fill="x", pady=(14, 0))
 
-        status_row = ttk.Frame(progress_card, style="Card.TFrame")
-        status_row.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        status_row = ttk.Frame(container, style="Bg.TFrame")
+        status_row.pack(fill="x", pady=(14, 6))
         status_row.columnconfigure(0, weight=1)
         ttk.Label(status_row, textvariable=self.status_var, style="Status.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(status_row, textvariable=self.pct_var, style="Pct.TLabel").grid(row=0, column=1, sticky="e")
 
         self.progress = ttk.Progressbar(
-            progress_card,
-            orient="horizontal",
-            mode="determinate",
-            maximum=100,
+            container, orient="horizontal", mode="determinate", maximum=100,
             style="Accent.Horizontal.TProgressbar",
         )
-        self.progress.grid(row=1, column=0, sticky="ew")
+        self.progress.pack(fill="x")
 
-        actions = ttk.Frame(container, style="Bg.TFrame")
-        actions.pack(fill="x", pady=(14, 0))
+        self.open_btn = ttk.Button(container, text="Çıktı klasörünü aç",
+                                   command=self.open_output, style="Browse.TButton")
 
-        self.run_btn = tk.Button(
-            actions,
-            text="PDF Oluştur",
-            command=self.run,
-            bg="#2563EB",
-            fg="#FFFFFF",
-            activebackground="#1D4ED8",
-            activeforeground="#FFFFFF",
-            disabledforeground="#E2E8F0",
-            relief="flat",
-            bd=0,
-            padx=22,
-            pady=9,
-            font=("Segoe UI", 10, "bold"),
-            cursor="hand2",
-        )
-
-        self.run_btn.pack(side="right")
+        for var in (self.fatura_var, self.siparis_var, self.out_var):
+            var.trace_add("write", lambda *_: self._refresh())
+        self._refresh()
 
         threading.Thread(
             target=check_and_self_update,
@@ -390,8 +379,8 @@ class App:
         style.configure("Title.TLabel", background=bg, foreground=text, font=("Segoe UI", 15, "bold"))
         style.configure("Subtitle.TLabel", background=bg, foreground=muted, font=("Segoe UI", 9))
         style.configure("Label.TLabel", background=card_bg, foreground=text, font=("Segoe UI", 9, "bold"))
-        style.configure("Status.TLabel", background=card_bg, foreground=muted, font=("Segoe UI", 9))
-        style.configure("Pct.TLabel", background=card_bg, foreground=accent, font=("Segoe UI", 9, "bold"))
+        style.configure("Status.TLabel", background=bg, foreground=muted, font=("Segoe UI", 9))
+        style.configure("Pct.TLabel", background=bg, foreground=accent, font=("Segoe UI", 9, "bold"))
 
         style.configure(
             "Modern.TEntry",
@@ -436,9 +425,9 @@ class App:
         )
 
     def _add_row(self, parent, row, label_text, var, command):
-        pad_y = (0, 10) if row < 2 else (0, 0)
-        ttk.Label(parent, text=label_text, style="Label.TLabel").grid(
-            row=row, column=0, sticky="w", padx=(0, 12), pady=pad_y
+        pad_y = (0, 14) if row < 2 else (0, 0)
+        ttk.Label(parent, text=f"{row + 1}. {label_text}", style="Label.TLabel").grid(
+            row=row, column=0, sticky="w", padx=(0, 14), pady=pad_y
         )
         ttk.Entry(parent, textvariable=var, style="Modern.TEntry").grid(
             row=row, column=1, sticky="ew", padx=(0, 8), pady=pad_y
@@ -446,6 +435,28 @@ class App:
         ttk.Button(parent, text="Seç", command=command, style="Browse.TButton").grid(
             row=row, column=2, pady=pad_y
         )
+        mark = tk.Label(parent, width=2, bg="#FFFFFF", fg="#15803D", font=("Segoe UI", 13, "bold"))
+        mark.grid(row=row, column=3, padx=(6, 0), pady=pad_y)
+        self.marks.append((mark, var))
+
+    def _refresh(self):
+        """Seçilenlere ✓ koyar, eksik varsa butonu pasif yapar."""
+        ok = []
+        for i, (mark, var) in enumerate(self.marks):
+            path = var.get()
+            valid = os.path.isdir(path) if i == 2 else os.path.isfile(path)
+            mark.config(text="✓" if valid else "")
+            ok.append(valid)
+        ready = all(ok) and not self.running
+        self.run_btn.config(
+            state="normal" if ready else "disabled",
+            bg="#2F6FED" if ready else "#A7B4CC",
+            cursor="hand2" if ready else "arrow",
+        )
+
+    def open_output(self):
+        if self.last_output_dir and os.path.isdir(self.last_output_dir):
+            os.startfile(self.last_output_dir)
 
     def _persist(self):
         save_settings({
@@ -486,7 +497,8 @@ class App:
 
         self._persist()
         self.running = True
-        self.run_btn.config(state="disabled")
+        self._refresh()
+        self.open_btn.pack_forget()
         self._set_progress(0, "Başlatılıyor...")
 
         fatura_path = self.fatura_var.get()
@@ -510,7 +522,9 @@ class App:
 
     def _on_success(self, pdf, excel_path, count):
         self.running = False
-        self.run_btn.config(state="normal")
+        self._refresh()
+        self.last_output_dir = os.path.dirname(pdf)
+        self.open_btn.pack(pady=(14, 0))
         messagebox.showinfo(
             "Tamamlandı",
             f"Bitti!\nEşleşen Satır: {count}\nPDF: {pdf}\nExcel: {excel_path}",
@@ -519,7 +533,7 @@ class App:
 
     def _on_error(self, message):
         self.running = False
-        self.run_btn.config(state="normal")
+        self._refresh()
         self.status_var.set("Hata oluştu.")
         messagebox.showerror("Hata", message)
 

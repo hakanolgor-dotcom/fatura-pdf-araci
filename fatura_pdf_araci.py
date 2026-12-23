@@ -1,7 +1,7 @@
 import subprocess
 import urllib.request
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 GITHUB_REPO = "hakanolgor-dotcom/fatura-pdf-araci"
 ASSET_NAME = "FaturaPDFAraci.exe"
 
@@ -28,7 +28,88 @@ def _get_update_dir(exe_path):
     return exe_dir
 
 
+def _get_releases_root():
+    local_app_data = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local")
+    root_dir = os.path.join(local_app_data, "FaturaPDFAraci", "releases")
+    os.makedirs(root_dir, exist_ok=True)
+    return root_dir
+
+
+def _launch_exe_detached(exe_path):
+    exe_dir = os.path.dirname(exe_path)
+    subprocess.Popen(
+        [exe_path],
+        cwd=exe_dir,
+        close_fds=True,
+        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
+    )
+
+
 def check_and_self_update(root, status_cb=None):
+    if not getattr(sys, "frozen", False):
+        return
+
+    api_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+    req = urllib.request.Request(api_url, headers={"User-Agent": "FaturaPDFAraci-Updater"})
+
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return
+
+    tag = str(data.get("tag_name", "")).strip()
+    if _parse_version(tag) <= _parse_version(APP_VERSION):
+        return
+
+    download_url = None
+    for asset in data.get("assets", []):
+        if asset.get("name") == ASSET_NAME:
+            download_url = asset.get("browser_download_url")
+            break
+    if not download_url:
+        return
+
+    clean_tag = tag.lstrip("vV")
+    release_dir = os.path.join(_get_releases_root(), f"v{clean_tag}")
+    os.makedirs(release_dir, exist_ok=True)
+
+    target_exe = os.path.join(release_dir, ASSET_NAME)
+    part_exe = target_exe + ".part"
+
+    current_exe = os.path.abspath(sys.executable)
+    if os.path.normcase(current_exe) == os.path.normcase(target_exe):
+        return
+
+    if status_cb:
+        root.after(0, status_cb, f"Yeni sürüm ({tag}) indiriliyor...")
+
+    try:
+        if not os.path.exists(target_exe):
+            with urllib.request.urlopen(download_url, timeout=90) as r, open(part_exe, "wb") as f:
+                while True:
+                    chunk = r.read(65536)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            if os.path.getsize(part_exe) < 1024 * 1024:
+                os.remove(part_exe)
+                return
+            os.replace(part_exe, target_exe)
+
+        if status_cb:
+            root.after(0, status_cb, f"Sürüm {tag} başlatılıyor...")
+
+        _launch_exe_detached(target_exe)
+        root.after(150, root.destroy)
+    except Exception:
+        if os.path.exists(part_exe):
+            try:
+                os.remove(part_exe)
+            except OSError:
+                pass
+        return
+
     if not getattr(sys, "frozen", False):
         return
 

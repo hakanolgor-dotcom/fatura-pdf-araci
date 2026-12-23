@@ -1,9 +1,8 @@
+__pycache__/
+*.py[cod]
 build/
 dist/
-__pycache__/
 *.spec
 ayarlar.json
-*.xlsx
-*.pdf
-!taslak.pdf
-desktop.ini
+.vs/
+.idea/

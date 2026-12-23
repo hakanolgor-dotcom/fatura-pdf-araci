@@ -1,8 +1,9 @@
 import json
 import os
 import sys
+import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 import fitz
 from openpyxl import load_workbook
 
@@ -95,7 +96,7 @@ def find_resource_path(filenames, fallback_system_paths=None):
 
 def find_font_path():
     return find_resource_path(
-        ["MYRIADPRO-REGULAR.OTF", "MyriadPro-Regular.otf", "MyriadPro-Regular.ttf"],
+        ["MyriadPro-Regular.ttf", "MYRIADPRO-REGULAR.OTF", "MyriadPro-Regular.otf"],
         fallback_system_paths=[r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\calibri.ttf"],
     )
 
@@ -126,8 +127,13 @@ def draw_text_baseline(page, x, y, text, fontname, font_path, fontsize=9):
     page.insert_text(point, str(text), fontsize=fontsize, color=(0, 0, 0))
 
 
-def run_process(fatura_path, siparis_path, out_dir):
-    wb_fatura = load_workbook(fatura_path)
+def run_process(fatura_path, siparis_path, out_dir, progress_cb=None):
+    def report(pct, msg):
+        if progress_cb:
+            progress_cb(max(0, min(100, pct)), msg)
+
+    report(5, "Sipariş kayıtları okunuyor...")
+    wb_fatura = load_workbook(fatura_path, data_only=True)
     wb_siparis = load_workbook(siparis_path, data_only=True)
 
     ws_sip_src = wb_siparis[wb_siparis.sheetnames[0]]
@@ -138,12 +144,7 @@ def run_process(fatura_path, siparis_path, out_dir):
         if key and key not in siparis_map:
             siparis_map[key] = val
 
-    if "Siparisler" in wb_fatura.sheetnames:
-        del wb_fatura["Siparisler"]
-    ws_sip = wb_fatura.create_sheet(title="Siparisler")
-    for row in ws_sip_src.iter_rows(values_only=True):
-        ws_sip.append(list(row))
-
+    report(20, "Fatura listesi filtreleniyor...")
     target_name = "Fatura Bazında Liste"
     fatura_sheet_name = next(
         (name for name in wb_fatura.sheetnames if name.strip().lower() == target_name.lower()),
@@ -153,49 +154,7 @@ def run_process(fatura_path, siparis_path, out_dir):
         raise ValueError(f"'{target_name}' sekmesi bulunamadı. Mevcut sekmeler: {wb_fatura.sheetnames}")
 
     ws = wb_fatura[fatura_sheet_name]
-
-    if tr_lower(ws["F1"].value) != "gerçek statü":
-        ws.insert_cols(6)
-        ws["F1"].value = "gerçek statü"
-
-    max_row = ws.max_row
-    max_col = ws.max_column
-    for r in range(2, max_row + 1):
-        ws[f"F{r}"].value = f'=_xlfn.XLOOKUP(C{r},Siparisler!B:B,Siparisler!D:D,"yok",0,1)'
-
-    ws.auto_filter.ref = f"A1:{ws.cell(max_row, max_col).coordinate}"
-
-    filtered_rows = []
-    for r in range(2, max_row + 1):
-        c_val = norm(ws.cell(r, 3).value)
-        gercek_statu = siparis_map.get(c_val, "yok").strip()
-        ulke = str(ws.cell(r, 7).value or "").strip()
-        senaryo = str(ws.cell(r, 9).value or "").strip()
-        fatura_statu = str(ws.cell(r, 13).value or "").strip()
-
-        if (
-            tr_lower(gercek_statu) == "iade edildi"
-            and tr_lower(fatura_statu) == "oluşturuldu"
-            and tr_lower(ulke) == "türkiye"
-            and tr_lower(senaryo) == "e-arşiv"
-        ):
-            row_vals = [ws.cell(r, c).value for c in range(1, max_col + 1)]
-            row_vals[5] = gercek_statu
-            filtered_rows.append(row_vals)
-
-    out_sheet_name = "Filtrelenenler"
-    if out_sheet_name in wb_fatura.sheetnames:
-        del wb_fatura[out_sheet_name]
-    ws_filt = wb_fatura.create_sheet(title=out_sheet_name)
-
-    headers = [ws.cell(1, c).value for c in range(1, max_col + 1)]
-    ws_filt.append(headers)
-    for row_vals in filtered_rows:
-        ws_filt.append(row_vals)
-
-    merged_path = os.path.join(out_dir, "birlesik_faturalar.xlsx")
-    wb_fatura.save(merged_path)
-
+    headers = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
     col_map = {str(h).strip(): idx for idx, h in enumerate(headers) if h is not None}
 
     def get_val(vals, name):
@@ -204,13 +163,42 @@ def run_process(fatura_path, siparis_path, out_dir):
             return ""
         return str(vals[idx]).strip()
 
+    filtered_rows = []
+    total_rows = max(1, ws.max_row - 1)
+    for r in range(2, ws.max_row + 1):
+        vals = [ws.cell(r, c).value for c in range(1, ws.max_column + 1)]
+        c_val = norm(vals[2] if len(vals) > 2 else None)
+        gercek_statu = siparis_map.get(c_val, "yok").strip()
+        ulke = get_val(vals, "Ülke")
+        senaryo = get_val(vals, "Senaryo")
+        fatura_statu = get_val(vals, "Fatura Statüsü")
+
+        if (
+            tr_lower(gercek_statu) == "iade edildi"
+            and tr_lower(fatura_statu) == "oluşturuldu"
+            and tr_lower(ulke) == "türkiye"
+            and tr_lower(senaryo) == "e-arşiv"
+        ):
+            filtered_rows.append(vals)
+
+        if r % 50 == 0 or r == ws.max_row:
+            pct = 20 + int(((r - 1) / total_rows) * 25)
+            report(pct, f"Satırlar taranıyor ({r - 1}/{total_rows})...")
+
+    if not filtered_rows:
+        raise ValueError("Filtre kriterlerine uyan fatura satırı bulunamadı; PDF oluşturulmadı.")
+
+    report(48, "PDF şablonu ve yazı tipi hazırlanıyor...")
     template_pdf_path = find_template_pdf_path()
+    os.makedirs(out_dir, exist_ok=True)
     pdf_path = os.path.join(out_dir, "iade_faturalar_3nusha.pdf")
     font_path = find_font_path()
     fontname = "MyriadProTR" if font_path else "helv"
 
     out_doc = fitz.open()
-    for vals in filtered_rows:
+    total_filtered = len(filtered_rows)
+
+    for i, vals in enumerate(filtered_rows, start=1):
         ad = get_val(vals, "Müşteri Ad")
         soyad = get_val(vals, "Müşteri Soyad")
         row_data = {
@@ -235,17 +223,26 @@ def run_process(fatura_path, siparis_path, out_dir):
             draw_text_baseline(page, *coords["fatura_no"], row_data["fatura_no"], fontname, font_path, 9)
             draw_text_baseline(page, *coords["toplam_tutar"], row_data["tutar"], fontname, font_path, 9)
 
+        pct = 50 + int((i / total_filtered) * 45)
+        report(pct, f"PDF sayfaları oluşturuluyor ({i}/{total_filtered})...")
+
+    report(98, "PDF dosyası kaydediliyor...")
     out_doc.save(pdf_path)
     out_doc.close()
+    report(100, "Tamamlandı.")
 
-    return merged_path, pdf_path, len(filtered_rows)
+    return pdf_path, total_filtered
 
 
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title("Fatura Birleştirici & PDF Aracı")
-        self.root.geometry("580x205")
+        self.root.title("Fatura PDF Aracı")
+        self.root.geometry("660x360")
+        self.root.minsize(580, 340)
+        self.running = False
+
+        self._setup_styles()
 
         app_dir = get_app_dir()
         settings = load_settings()
@@ -257,20 +254,146 @@ class App:
         self.fatura_var = tk.StringVar(value=fatura_init if os.path.exists(fatura_init) else "")
         self.siparis_var = tk.StringVar(value=siparis_init if os.path.exists(siparis_init) else "")
         self.out_var = tk.StringVar(value=out_init if os.path.isdir(out_init) else app_dir)
+        self.status_var = tk.StringVar(value="Hazır")
+        self.pct_var = tk.StringVar(value="%0")
 
-        tk.Label(root, text="E-Dönüşüm Fatura Excel:").grid(row=0, column=0, sticky="w", padx=10, pady=10)
-        tk.Entry(root, textvariable=self.fatura_var, width=48).grid(row=0, column=1)
-        tk.Button(root, text="Seç", command=self.pick_fatura).grid(row=0, column=2, padx=5)
+        container = ttk.Frame(root, padding=18, style="Bg.TFrame")
+        container.pack(fill="both", expand=True)
 
-        tk.Label(root, text="Sipariş Kayıtları Excel:").grid(row=1, column=0, sticky="w", padx=10, pady=10)
-        tk.Entry(root, textvariable=self.siparis_var, width=48).grid(row=1, column=1)
-        tk.Button(root, text="Seç", command=self.pick_siparis).grid(row=1, column=2, padx=5)
+        header = ttk.Frame(container, style="Bg.TFrame")
+        header.pack(fill="x", pady=(0, 12))
+        ttk.Label(header, text="Fatura PDF Aracı", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(
+            header,
+            text="İade e-arşiv faturalarını eşleştirip 3 nüshalı PDF çıktısı üretir.",
+            style="Subtitle.TLabel",
+        ).pack(anchor="w", pady=(2, 0))
 
-        tk.Label(root, text="Çıktı Klasörü:").grid(row=2, column=0, sticky="w", padx=10, pady=10)
-        tk.Entry(root, textvariable=self.out_var, width=48).grid(row=2, column=1)
-        tk.Button(root, text="Seç", command=self.pick_out).grid(row=2, column=2, padx=5)
+        card = ttk.Frame(container, padding=14, style="Card.TFrame")
+        card.pack(fill="x")
+        card.columnconfigure(1, weight=1)
 
-        tk.Button(root, text="Çalıştır", command=self.run, width=22, height=2).grid(row=3, column=1, pady=18)
+        self._add_row(card, 0, "E-Dönüşüm Fatura Excel", self.fatura_var, self.pick_fatura)
+        self._add_row(card, 1, "Sipariş Kayıtları Excel", self.siparis_var, self.pick_siparis)
+        self._add_row(card, 2, "Çıktı Klasörü", self.out_var, self.pick_out)
+
+        progress_card = ttk.Frame(container, padding=(14, 12), style="Card.TFrame")
+        progress_card.pack(fill="x", pady=(12, 0))
+        progress_card.columnconfigure(0, weight=1)
+
+        status_row = ttk.Frame(progress_card, style="Card.TFrame")
+        status_row.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        status_row.columnconfigure(0, weight=1)
+        ttk.Label(status_row, textvariable=self.status_var, style="Status.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(status_row, textvariable=self.pct_var, style="Pct.TLabel").grid(row=0, column=1, sticky="e")
+
+        self.progress = ttk.Progressbar(
+            progress_card,
+            orient="horizontal",
+            mode="determinate",
+            maximum=100,
+            style="Accent.Horizontal.TProgressbar",
+        )
+        self.progress.grid(row=1, column=0, sticky="ew")
+
+        actions = ttk.Frame(container, style="Bg.TFrame")
+        actions.pack(fill="x", pady=(14, 0))
+
+        self.run_btn = tk.Button(
+            actions,
+            text="PDF Oluştur",
+            command=self.run,
+            bg="#2563EB",
+            fg="#FFFFFF",
+            activebackground="#1D4ED8",
+            activeforeground="#FFFFFF",
+            disabledforeground="#E2E8F0",
+            relief="flat",
+            bd=0,
+            padx=22,
+            pady=9,
+            font=("Segoe UI", 10, "bold"),
+            cursor="hand2",
+        )
+        self.run_btn.pack(side="right")
+
+
+    def _setup_styles(self):
+        bg = "#F4F6F9"
+        card_bg = "#FFFFFF"
+        text = "#0F172A"
+        muted = "#475569"
+        accent = "#2563EB"
+        accent_hover = "#1D4ED8"
+
+        self.root.configure(bg=bg)
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+
+        style.configure("Bg.TFrame", background=bg)
+        style.configure("Card.TFrame", background=card_bg, relief="solid", borderwidth=1)
+        style.configure("Title.TLabel", background=bg, foreground=text, font=("Segoe UI", 15, "bold"))
+        style.configure("Subtitle.TLabel", background=bg, foreground=muted, font=("Segoe UI", 9))
+        style.configure("Label.TLabel", background=card_bg, foreground=text, font=("Segoe UI", 9, "bold"))
+        style.configure("Status.TLabel", background=card_bg, foreground=muted, font=("Segoe UI", 9))
+        style.configure("Pct.TLabel", background=card_bg, foreground=accent, font=("Segoe UI", 9, "bold"))
+
+        style.configure(
+            "Modern.TEntry",
+            fieldbackground="#F8FAFC",
+            foreground=text,
+            bordercolor="#CBD5E1",
+            padding=6,
+        )
+        style.configure(
+            "Browse.TButton",
+            background="#E2E8F0",
+            foreground=text,
+            borderwidth=0,
+            padding=(12, 6),
+            font=("Segoe UI", 9),
+        )
+        style.map("Browse.TButton", background=[("active", "#CBD5E1")])
+
+        style.configure(
+            "Accent.TButton",
+            background=accent,
+            foreground="#FFFFFF",
+            borderwidth=0,
+            padding=(20, 9),
+            font=("Segoe UI", 10, "bold"),
+        )
+        style.map(
+            "Accent.TButton",
+            foreground=[("active", "#FFFFFF"), ("disabled", "#E2E8F0")],
+            background=[("active", accent_hover), ("disabled", "#94A3B8")],
+        )
+
+
+        style.configure(
+            "Accent.Horizontal.TProgressbar",
+            troughcolor="#E2E8F0",
+            background=accent,
+            bordercolor="#E2E8F0",
+            lightcolor=accent,
+            darkcolor=accent,
+            thickness=10,
+        )
+
+    def _add_row(self, parent, row, label_text, var, command):
+        pad_y = (0, 10) if row < 2 else (0, 0)
+        ttk.Label(parent, text=label_text, style="Label.TLabel").grid(
+            row=row, column=0, sticky="w", padx=(0, 12), pady=pad_y
+        )
+        ttk.Entry(parent, textvariable=var, style="Modern.TEntry").grid(
+            row=row, column=1, sticky="ew", padx=(0, 8), pady=pad_y
+        )
+        ttk.Button(parent, text="Seç", command=command, style="Browse.TButton").grid(
+            row=row, column=2, pady=pad_y
+        )
 
     def _persist(self):
         save_settings({
@@ -297,20 +420,51 @@ class App:
             self.out_var.set(p)
             self._persist()
 
+    def _set_progress(self, pct, msg):
+        self.progress["value"] = pct
+        self.pct_var.set(f"%{pct}")
+        self.status_var.set(msg)
+
     def run(self):
+        if self.running:
+            return
         if not self.fatura_var.get() or not self.siparis_var.get():
             messagebox.showwarning("Eksik Seçim", "Fatura Excel ve Sipariş Excel seçmelisin.")
             return
+
         self._persist()
-        try:
-            merged, pdf, count = run_process(
-                self.fatura_var.get(),
-                self.siparis_var.get(),
-                self.out_var.get(),
-            )
-            messagebox.showinfo("Tamamlandı", f"Bitti!\nEşleşen Satır: {count}\nExcel: {merged}\nPDF: {pdf}")
-        except Exception as e:
-            messagebox.showerror("Hata", str(e))
+        self.running = True
+        self.run_btn.config(state="disabled")
+        self._set_progress(0, "Başlatılıyor...")
+
+        fatura_path = self.fatura_var.get()
+        siparis_path = self.siparis_var.get()
+        out_dir = self.out_var.get()
+
+        def worker():
+            try:
+                pdf, count = run_process(
+                    fatura_path,
+                    siparis_path,
+                    out_dir,
+                    progress_cb=lambda p, m: self.root.after(0, self._set_progress, p, m),
+                )
+                self.root.after(0, self._on_success, pdf, count)
+            except Exception as e:
+                self.root.after(0, self._on_error, str(e))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_success(self, pdf, count):
+        self.running = False
+        self.run_btn.config(state="normal")
+        messagebox.showinfo("Tamamlandı", f"Bitti!\nEşleşen Satır: {count}\nPDF: {pdf}")
+
+    def _on_error(self, message):
+        self.running = False
+        self.run_btn.config(state="normal")
+        self.status_var.set("Hata oluştu.")
+        messagebox.showerror("Hata", message)
 
 
 if __name__ == "__main__":

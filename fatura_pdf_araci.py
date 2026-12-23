@@ -1,7 +1,7 @@
 import subprocess
 import urllib.request
 
-APP_VERSION = "1.0.6"
+APP_VERSION = "1.0.7"
 GITHUB_REPO = "hakanolgor-dotcom/fatura-pdf-araci"
 ASSET_NAME = "FaturaPDFAraci.exe"
 
@@ -239,6 +239,14 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import fitz
 from openpyxl import Workbook, load_workbook
+from datetime import datetime
+
+def create_run_output_dir(base_out_dir):
+    stamp = datetime.now().strftime("%Y-%m-%d-%H-%M-%S")
+    run_dir = os.path.join(base_out_dir, f"Gider Pusulasi ({stamp})")
+    os.makedirs(run_dir, exist_ok=True)
+    return run_dir
+
 
 
 def get_app_dir():
@@ -695,10 +703,11 @@ class App:
 
         def worker():
             try:
+                run_dir = create_run_output_dir(out_dir)
                 pdf, excel_path, count = run_process(
                     fatura_path,
                     siparis_path,
-                    out_dir,
+                    run_dir,
                     progress_cb=lambda p, m: self.root.after(0, self._set_progress, p, m),
                 )
                 self.root.after(0, self._on_success, pdf, excel_path, count)

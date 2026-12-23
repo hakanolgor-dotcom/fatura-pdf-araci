@@ -1,3 +1,84 @@
+import subprocess
+import urllib.request
+
+APP_VERSION = "1.0.1"
+GITHUB_REPO = "hakanolgor-dotcom/fatura-pdf-araci"
+ASSET_NAME = "FaturaPDFAraci.exe"
+
+
+def _parse_version(tag):
+    clean = str(tag or "").strip().lstrip("vV")
+    parts = []
+    for p in clean.split("."):
+        try:
+            parts.append(int(p))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts)
+
+
+def check_and_self_update(root, status_cb=None):
+    if not getattr(sys, "frozen", False):
+        return
+
+    api_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+    req = urllib.request.Request(api_url, headers={"User-Agent": "FaturaPDFAraci-Updater"})
+
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return
+
+    tag = data.get("tag_name", "")
+    if _parse_version(tag) <= _parse_version(APP_VERSION):
+        return
+
+    download_url = None
+    for asset in data.get("assets", []):
+        if asset.get("name") == ASSET_NAME:
+            download_url = asset.get("browser_download_url")
+            break
+    if not download_url:
+        return
+
+    exe_path = os.path.abspath(sys.executable)
+    exe_dir = os.path.dirname(exe_path)
+    new_exe = os.path.join(exe_dir, "FaturaPDFAraci.new")
+    bat_path = os.path.join(exe_dir, "_update.bat")
+
+    if status_cb:
+        root.after(0, status_cb, f"Yeni sürüm ({tag}) indiriliyor...")
+
+    try:
+        with urllib.request.urlopen(download_url, timeout=60) as r, open(new_exe, "wb") as f:
+            while True:
+                chunk = r.read(65536)
+                if not chunk:
+                    break
+                f.write(chunk)
+    except Exception:
+        if os.path.exists(new_exe):
+            os.remove(new_exe)
+        return
+
+    bat_content = f"""@echo off
+ping 127.0.0.1 -n 3 > nul
+move /y "{new_exe}" "{exe_path}" > nul
+start "" "{exe_path}"
+del "%~f0"
+"""
+    with open(bat_path, "w", encoding="utf-8") as f:
+        f.write(bat_content)
+
+    subprocess.Popen(
+        ["cmd", "/c", bat_path],
+        cwd=exe_dir,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    root.after(0, root.destroy)
+
+
 import json
 import os
 import sys
@@ -315,7 +396,15 @@ class App:
             font=("Segoe UI", 10, "bold"),
             cursor="hand2",
         )
+
         self.run_btn.pack(side="right")
+
+        threading.Thread(
+            target=check_and_self_update,
+            args=(self.root, lambda m: self.root.after(0, self.status_var.set, m)),
+            daemon=True,
+        ).start()
+
 
 
     def _setup_styles(self):

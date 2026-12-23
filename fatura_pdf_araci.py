@@ -1,7 +1,7 @@
 import subprocess
 import urllib.request
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 GITHUB_REPO = "hakanolgor-dotcom/fatura-pdf-araci"
 ASSET_NAME = "FaturaPDFAraci.exe"
 
@@ -86,7 +86,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import fitz
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 
 def get_app_dir():
@@ -236,6 +236,7 @@ def run_process(fatura_path, siparis_path, out_dir, progress_cb=None):
 
     ws = wb_fatura[fatura_sheet_name]
     headers = [ws.cell(1, c).value for c in range(1, ws.max_column + 1)]
+    excel_path = os.path.join(out_dir, "gider_pusulasi.xlsx")
     col_map = {str(h).strip(): idx for idx, h in enumerate(headers) if h is not None}
 
     def get_val(vals, name):
@@ -308,11 +309,19 @@ def run_process(fatura_path, siparis_path, out_dir, progress_cb=None):
         report(pct, f"PDF sayfaları oluşturuluyor ({i}/{total_filtered})...")
 
     report(98, "PDF dosyası kaydediliyor...")
+    wb_out = Workbook()
+    ws_out = wb_out.active
+    ws_out.title = "Filtrelenen Faturalar"
+    ws_out.append([str(h).strip() if h is not None else "" for h in headers])
+    for vals in filtered_rows:
+        ws_out.append(vals)
+    wb_out.save(excel_path)
     out_doc.save(pdf_path)
     out_doc.close()
     report(100, "Tamamlandı.")
 
-    return pdf_path, total_filtered
+    return pdf_path, excel_path, total_filtered
+
 
 
 class App:
@@ -532,22 +541,26 @@ class App:
 
         def worker():
             try:
-                pdf, count = run_process(
+                pdf, excel_path, count = run_process(
                     fatura_path,
                     siparis_path,
                     out_dir,
                     progress_cb=lambda p, m: self.root.after(0, self._set_progress, p, m),
                 )
-                self.root.after(0, self._on_success, pdf, count)
+                self.root.after(0, self._on_success, pdf, excel_path, count)
             except Exception as e:
                 self.root.after(0, self._on_error, str(e))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_success(self, pdf, count):
+    def _on_success(self, pdf, excel_path, count):
         self.running = False
         self.run_btn.config(state="normal")
-        messagebox.showinfo("Tamamlandı", f"Bitti!\nEşleşen Satır: {count}\nPDF: {pdf}")
+        messagebox.showinfo(
+            "Tamamlandı",
+            f"Bitti!\nEşleşen Satır: {count}\nPDF: {pdf}\nExcel: {excel_path}",
+        )
+
 
     def _on_error(self, message):
         self.running = False

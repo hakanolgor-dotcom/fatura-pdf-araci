@@ -1,7 +1,7 @@
 import subprocess
 import urllib.request
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.6"
 GITHUB_REPO = "hakanolgor-dotcom/fatura-pdf-araci"
 ASSET_NAME = "FaturaPDFAraci.exe"
 
@@ -44,8 +44,9 @@ def _launch_exe_detached(exe_path):
         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
     )
 
+import time
 
-def check_and_self_update(root, status_cb=None):
+def check_and_self_update(root, status_cb=None, progress_cb=None):
     if not getattr(sys, "frozen", False):
         return
 
@@ -86,12 +87,40 @@ def check_and_self_update(root, status_cb=None):
 
     try:
         if not os.path.exists(target_exe):
+            start_t = time.monotonic()
+            last_ui_t = 0.0
+            downloaded = 0
+
             with urllib.request.urlopen(download_url, timeout=90) as r, open(part_exe, "wb") as f:
+                total_header = r.headers.get("Content-Length")
+                total_bytes = int(total_header) if total_header and total_header.isdigit() else 0
+
                 while True:
                     chunk = r.read(65536)
                     if not chunk:
                         break
                     f.write(chunk)
+                    downloaded += len(chunk)
+
+                    now = time.monotonic()
+                    if now - last_ui_t >= 0.15:
+                        last_ui_t = now
+                        elapsed = max(now - start_t, 0.001)
+                        mb_done = downloaded / (1024 * 1024)
+                        mb_speed = mb_done / elapsed
+
+                        if total_bytes > 0:
+                            pct = min(99.0, (downloaded / total_bytes) * 100.0)
+                            mb_total = total_bytes / (1024 * 1024)
+                            msg = f"Yeni sürüm ({tag}) indiriliyor: {mb_done:.1f} / {mb_total:.1f} MB ({mb_speed:.1f} MB/s)"
+                        else:
+                            pct = 0.0
+                            msg = f"Yeni sürüm ({tag}) indiriliyor: {mb_done:.1f} MB ({mb_speed:.1f} MB/s)"
+
+                        if progress_cb:
+                            root.after(0, progress_cb, 100.0, f"Yeni sürüm ({tag}) indirildi, başlatılıyor...")
+                        elif status_cb:
+                            root.after(0, status_cb, msg)
             if os.path.getsize(part_exe) < 1024 * 1024:
                 os.remove(part_exe)
                 return
@@ -451,8 +480,8 @@ class App:
     def __init__(self, root):
         self.root = root
         self.root.title(f"Fatura PDF Aracı — v{APP_VERSION}")
-        self.root.geometry("660x360")
-        self.root.minsize(580, 340)
+        self.root.geometry("760x480")
+        self.root.minsize(700, 460)
         self.running = False
 
         self._setup_styles()
@@ -468,8 +497,6 @@ class App:
         self.siparis_var = tk.StringVar(value=siparis_init if os.path.exists(siparis_init) else "")
         self.out_var = tk.StringVar(value=out_init if os.path.isdir(out_init) else app_dir)
         self.status_var = tk.StringVar(value="Hazır")
-        self.version_label = ttk.Label(status_frame, text=f"v{APP_VERSION}")
-        self.version_label.pack(side="right")
         self.pct_var = tk.StringVar(value="%0")
 
         container = ttk.Frame(root, padding=18, style="Bg.TFrame")
@@ -483,6 +510,7 @@ class App:
             text="İade e-arşiv faturalarını eşleştirip 3 nüshalı PDF çıktısı üretir.",
             style="Subtitle.TLabel",
         ).pack(anchor="w", pady=(2, 0))
+
 
         card = ttk.Frame(container, padding=14, style="Card.TFrame")
         card.pack(fill="x")
@@ -536,6 +564,7 @@ class App:
         threading.Thread(
             target=check_and_self_update,
             args=(self.root, lambda m: self.root.after(0, self.status_var.set, m)),
+            kwargs={"progress_cb": lambda p, m: self.root.after(0, self._set_progress, p, m)},
             daemon=True,
         ).start()
 

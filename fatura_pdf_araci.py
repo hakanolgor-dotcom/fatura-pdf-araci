@@ -1,7 +1,9 @@
 import subprocess
+import shutil
 import urllib.request
 
-APP_VERSION = "1.0.7"
+
+APP_VERSION = "1.0.8"
 GITHUB_REPO = "hakanolgor-dotcom/fatura-pdf-araci"
 ASSET_NAME = "FaturaPDFAraci.exe"
 
@@ -82,6 +84,11 @@ def check_and_self_update(root, status_cb=None, progress_cb=None):
     if os.path.normcase(current_exe) == os.path.normcase(target_exe):
         return
 
+    current_slot = os.path.abspath(os.path.join(_get_releases_root(), "..", "current", ASSET_NAME))
+    if os.path.normcase(current_exe) == os.path.normcase(current_slot):
+        return
+
+
     if status_cb:
         root.after(0, status_cb, f"Yeni sürüm ({tag}) indiriliyor...")
 
@@ -118,18 +125,37 @@ def check_and_self_update(root, status_cb=None, progress_cb=None):
                             msg = f"Yeni sürüm ({tag}) indiriliyor: {mb_done:.1f} MB ({mb_speed:.1f} MB/s)"
 
                         if progress_cb:
-                            root.after(0, progress_cb, 100.0, f"Yeni sürüm ({tag}) indirildi, başlatılıyor...")
+                            root.after(0, progress_cb, pct, msg)
                         elif status_cb:
                             root.after(0, status_cb, msg)
             if os.path.getsize(part_exe) < 1024 * 1024:
                 os.remove(part_exe)
                 return
             os.replace(part_exe, target_exe)
+        current_slot = os.path.abspath(os.path.join(_get_releases_root(), "..", "current", ASSET_NAME))
+        os.makedirs(os.path.dirname(current_slot), exist_ok=True)
+        try:
+            shutil.copy2(target_exe, current_slot)
+        except OSError:
+            pass
+
+
+            if "ONEDRIVE" not in current_exe.upper() and os.access(os.path.dirname(current_exe), os.W_OK):
+                try:
+                    import shutil
+                    shutil.copy2(target_exe, current_exe)
+                except OSError:
+                    pass
+
+        if progress_cb:
+            root.after(0, progress_cb, 100.0, f"Yeni sürüm ({tag}) indirildi, başlatılıyor...")
 
         if status_cb:
             root.after(0, status_cb, f"Sürüm {tag} başlatılıyor...")
 
-        _launch_exe_detached(target_exe)
+
+        launch_target = current_slot if os.path.exists(current_slot) else target_exe
+        _launch_exe_detached(launch_target)
         root.after(150, root.destroy)
     except Exception:
         if os.path.exists(part_exe):
@@ -138,96 +164,6 @@ def check_and_self_update(root, status_cb=None, progress_cb=None):
             except OSError:
                 pass
         return
-
-    if not getattr(sys, "frozen", False):
-        return
-
-    api_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-    req = urllib.request.Request(api_url, headers={"User-Agent": "FaturaPDFAraci-Updater"})
-
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return
-
-    tag = data.get("tag_name", "")
-    if _parse_version(tag) <= _parse_version(APP_VERSION):
-        return
-
-    download_url = None
-    for asset in data.get("assets", []):
-        if asset.get("name") == ASSET_NAME:
-            download_url = asset.get("browser_download_url")
-            break
-    if not download_url:
-        return
-
-    exe_path = os.path.abspath(sys.executable)
-    target_dir = _get_update_dir(exe_path)
-    clean_tag = str(tag).strip().lstrip("vV")
-    versioned_exe = os.path.join(target_dir, f"FaturaPDFAraci-{clean_tag}.exe")
-    part_exe = versioned_exe + ".part"
-    launcher_exe = os.path.join(target_dir, ASSET_NAME)
-    bat_path = os.path.join(target_dir, "_apply_update.cmd")
-
-    if status_cb:
-        root.after(0, status_cb, f"Yeni sürüm ({tag}) indiriliyor...")
-
-    try:
-        with urllib.request.urlopen(download_url, timeout=60) as r, open(part_exe, "wb") as f:
-            while True:
-                chunk = r.read(65536)
-                if not chunk:
-                    break
-                f.write(chunk)
-        if os.path.getsize(part_exe) < 1024 * 1024:
-            os.remove(part_exe)
-            return
-        os.replace(part_exe, versioned_exe)
-    except Exception:
-        if os.path.exists(part_exe):
-            try:
-                os.remove(part_exe)
-            except OSError:
-                pass
-        return
-
-    bat_content = f"""@echo off
-setlocal
-set "VER_EXE={versioned_exe}"
-set "LIVE_EXE={launcher_exe}"
-set "ORIG_EXE={exe_path}"
-
-set /a n=0
-:retry
-copy /y "%VER_EXE%" "%LIVE_EXE%" > nul 2>&1
-if exist "%LIVE_EXE%" goto run_live
-set /a n+=1
-if %n% GEQ 25 goto run_ver
-ping 127.0.0.1 -n 2 > nul
-goto retry
-
-:run_live
-start "" "%LIVE_EXE%"
-goto done
-
-:run_ver
-start "" "%VER_EXE%"
-
-:done
-timeout /t 2 /nobreak > nul 2>&1
-del "%~f0" > nul 2>&1
-"""
-    with open(bat_path, "w", encoding="utf-8") as f:
-        f.write(bat_content)
-
-    subprocess.Popen(
-        ["cmd.exe", "/d", "/c", bat_path],
-        cwd=target_dir,
-        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
-    )
-    root.after(0, root.destroy)
 
 
 
@@ -261,7 +197,27 @@ def get_bundle_dir():
     return get_app_dir()
 
 
-SETTINGS_PATH = os.path.join(get_app_dir(), "ayarlar.json")
+def get_config_dir():
+    local_app_data = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local")
+    cfg_dir = os.path.join(local_app_data, "FaturaPDFAraci")
+    os.makedirs(cfg_dir, exist_ok=True)
+    return cfg_dir
+
+
+def get_default_out_dir():
+    user_profile = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    for candidate in (
+        os.path.join(user_profile, "OneDrive", "Desktop"),
+        os.path.join(user_profile, "Desktop"),
+        os.path.join(user_profile, "Documents"),
+    ):
+        if os.path.isdir(candidate):
+            return candidate
+    return get_config_dir()
+
+
+SETTINGS_PATH = os.path.join(get_config_dir(), "ayarlar.json")
+
 
 STUB_COORDS = [
     {
@@ -499,11 +455,14 @@ class App:
 
         fatura_init = settings.get("fatura", "")
         siparis_init = settings.get("siparis", "")
-        out_init = settings.get("out", app_dir)
+        default_out = get_default_out_dir()
+        out_init = settings.get("out", default_out)
+        if "FaturaPDFAraci\\releases\\" in out_init:
+            out_init = default_out
 
         self.fatura_var = tk.StringVar(value=fatura_init if os.path.exists(fatura_init) else "")
         self.siparis_var = tk.StringVar(value=siparis_init if os.path.exists(siparis_init) else "")
-        self.out_var = tk.StringVar(value=out_init if os.path.isdir(out_init) else app_dir)
+        self.out_var = tk.StringVar(value=out_init if os.path.isdir(out_init) else default_out)
         self.status_var = tk.StringVar(value="Hazır")
         self.pct_var = tk.StringVar(value="%0")
 
@@ -682,7 +641,7 @@ class App:
 
     def _set_progress(self, pct, msg):
         self.progress["value"] = pct
-        self.pct_var.set(f"%{pct}")
+        self.pct_var.set(f"%{pct:.0f}")
         self.status_var.set(msg)
 
     def run(self):

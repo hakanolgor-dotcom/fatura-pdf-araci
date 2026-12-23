@@ -1,7 +1,7 @@
 import subprocess
 import urllib.request
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 GITHUB_REPO = "hakanolgor-dotcom/fatura-pdf-araci"
 ASSET_NAME = "FaturaPDFAraci.exe"
 
@@ -15,6 +15,17 @@ def _parse_version(tag):
         except ValueError:
             parts.append(0)
     return tuple(parts)
+
+
+def _get_update_dir(exe_path):
+    exe_dir = os.path.dirname(exe_path)
+    upper = exe_dir.upper()
+    if "ONEDRIVE" in upper or not os.access(exe_dir, os.W_OK):
+        local_app_data = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~\\AppData\\Local")
+        fallback_dir = os.path.join(local_app_data, "FaturaPDFAraci", "bin")
+        os.makedirs(fallback_dir, exist_ok=True)
+        return fallback_dir
+    return exe_dir
 
 
 def check_and_self_update(root, status_cb=None):
@@ -43,40 +54,71 @@ def check_and_self_update(root, status_cb=None):
         return
 
     exe_path = os.path.abspath(sys.executable)
-    exe_dir = os.path.dirname(exe_path)
-    new_exe = os.path.join(exe_dir, "FaturaPDFAraci.new")
-    bat_path = os.path.join(exe_dir, "_update.bat")
+    target_dir = _get_update_dir(exe_path)
+    clean_tag = str(tag).strip().lstrip("vV")
+    versioned_exe = os.path.join(target_dir, f"FaturaPDFAraci-{clean_tag}.exe")
+    part_exe = versioned_exe + ".part"
+    launcher_exe = os.path.join(target_dir, ASSET_NAME)
+    bat_path = os.path.join(target_dir, "_apply_update.cmd")
 
     if status_cb:
         root.after(0, status_cb, f"Yeni sürüm ({tag}) indiriliyor...")
 
     try:
-        with urllib.request.urlopen(download_url, timeout=60) as r, open(new_exe, "wb") as f:
+        with urllib.request.urlopen(download_url, timeout=60) as r, open(part_exe, "wb") as f:
             while True:
                 chunk = r.read(65536)
                 if not chunk:
                     break
                 f.write(chunk)
+        if os.path.getsize(part_exe) < 1024 * 1024:
+            os.remove(part_exe)
+            return
+        os.replace(part_exe, versioned_exe)
     except Exception:
-        if os.path.exists(new_exe):
-            os.remove(new_exe)
+        if os.path.exists(part_exe):
+            try:
+                os.remove(part_exe)
+            except OSError:
+                pass
         return
 
     bat_content = f"""@echo off
-ping 127.0.0.1 -n 3 > nul
-move /y "{new_exe}" "{exe_path}" > nul
-start "" "{exe_path}"
-del "%~f0"
+setlocal
+set "VER_EXE={versioned_exe}"
+set "LIVE_EXE={launcher_exe}"
+set "ORIG_EXE={exe_path}"
+
+set /a n=0
+:retry
+copy /y "%VER_EXE%" "%LIVE_EXE%" > nul 2>&1
+if exist "%LIVE_EXE%" goto run_live
+set /a n+=1
+if %n% GEQ 25 goto run_ver
+ping 127.0.0.1 -n 2 > nul
+goto retry
+
+:run_live
+start "" "%LIVE_EXE%"
+goto done
+
+:run_ver
+start "" "%VER_EXE%"
+
+:done
+timeout /t 2 /nobreak > nul 2>&1
+del "%~f0" > nul 2>&1
 """
     with open(bat_path, "w", encoding="utf-8") as f:
         f.write(bat_content)
 
     subprocess.Popen(
-        ["cmd", "/c", bat_path],
-        cwd=exe_dir,
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        ["cmd.exe", "/d", "/c", bat_path],
+        cwd=target_dir,
+        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS,
     )
     root.after(0, root.destroy)
+
 
 
 import json
@@ -327,7 +369,7 @@ def run_process(fatura_path, siparis_path, out_dir, progress_cb=None):
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title("Fatura PDF Aracı")
+        self.root.title(f"Fatura PDF Aracı — v{APP_VERSION}")
         self.root.geometry("660x360")
         self.root.minsize(580, 340)
         self.running = False
@@ -345,6 +387,8 @@ class App:
         self.siparis_var = tk.StringVar(value=siparis_init if os.path.exists(siparis_init) else "")
         self.out_var = tk.StringVar(value=out_init if os.path.isdir(out_init) else app_dir)
         self.status_var = tk.StringVar(value="Hazır")
+        self.version_label = ttk.Label(status_frame, text=f"v{APP_VERSION}")
+        self.version_label.pack(side="right")
         self.pct_var = tk.StringVar(value="%0")
 
         container = ttk.Frame(root, padding=18, style="Bg.TFrame")
